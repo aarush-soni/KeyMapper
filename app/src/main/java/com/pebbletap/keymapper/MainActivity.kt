@@ -10,9 +10,17 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : Activity() {
+
+    private val reqExport = 1
+    private val reqImport = 2
+    private val prefs by lazy { getSharedPreferences("km", MODE_PRIVATE) }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -79,16 +87,26 @@ class MainActivity : Activity() {
             )
         })
 
+        col.addView(Switch(this).apply {
+            text = "Show floating K button"
+            setTextColor(0xFFDDDDDD.toInt())
+            isChecked = prefs.getBoolean("bubble", true)
+            setPadding(0, dp(12), 0, dp(12))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("bubble", checked).apply()
+            }
+        })
+
         col.addView(tv("How to use", 18f, 0xFFFFFFFF.toInt(), true))
         col.addView(
             tv(
                 "1. Turn KeyMapper on in Accessibility settings.\n" +
-                    "2. Open a game. Tap the small floating K button (or press F11) to open the editor.\n" +
-                    "3. Add controls and drag them onto the game's on-screen buttons. Tap a control, then press the key you want for it. Press Save.\n" +
-                    "4. Play. That game's map loads by itself every time.\n\n" +
+                    "2. Open a game, then tap the floating K button (or press F11).\n" +
+                    "3. Tap + Add, pick a control, drag it onto the matching game button, tap its key box and press a key.\n" +
+                    "4. Tap Save. That game's map loads by itself next time.\n\n" +
                     "Hotkeys:  F11 = editor,  F12 = mapper on/off,  ` (backtick) = mouse look on/off (changeable per game).\n" +
                     "Long-press the K button to switch the mapper on/off.\n" +
-                    "Mouse buttons only act as taps while mouse look is on."
+                    "Mouse clicks and the scroll wheel only work while mouse look is on."
             )
         )
 
@@ -113,9 +131,52 @@ class MainActivity : Activity() {
             col.addView(row)
         }
 
+        col.addView(tv("Backup", 18f, 0xFFFFFFFF.toInt(), true))
+        col.addView(btn("Export all game maps to a file") {
+            val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/json"
+                putExtra(Intent.EXTRA_TITLE, "keymapper-profiles.json")
+            }
+            startActivityForResult(i, reqExport)
+        })
+        col.addView(btn("Import game maps from a file") {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            startActivityForResult(i, reqImport)
+        })
+
         return ScrollView(this).apply {
             setBackgroundColor(0xFF121212.toInt())
             addView(col)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return
+        try {
+            if (requestCode == reqExport) {
+                val arr = JSONArray()
+                for (pkg in ProfileStore.list()) ProfileStore.load(pkg)?.let { arr.put(it.toJson()) }
+                val text = JSONObject().put("profiles", arr).toString(2)
+                contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+                Toast.makeText(this, "Exported ${arr.length()} games", Toast.LENGTH_SHORT).show()
+            } else if (requestCode == reqImport) {
+                val text = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: return
+                val arr = JSONObject(text).getJSONArray("profiles")
+                for (i in 0 until arr.length()) ProfileStore.save(Profile.fromJson(arr.getJSONObject(i)))
+                MapperService.instance?.reloadProfile()
+                Toast.makeText(this, "Imported ${arr.length()} games", Toast.LENGTH_SHORT).show()
+                setContentView(buildUi())
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "That didn't work: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 }

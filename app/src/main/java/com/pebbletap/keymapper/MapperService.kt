@@ -2,6 +2,7 @@ package com.pebbletap.keymapper
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
@@ -55,6 +56,11 @@ class MapperService : AccessibilityService() {
         }
     }
 
+    private val prefs: SharedPreferences by lazy { getSharedPreferences("km", MODE_PRIVATE) }
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "bubble") applyBubblePref()
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -69,7 +75,8 @@ class MapperService : AccessibilityService() {
             for (m in imm.enabledInputMethodList) ignored.add(m.packageName)
         } catch (_: Exception) {
         }
-        showBubble()
+        prefs.registerOnSharedPreferenceChangeListener(prefListener)
+        applyBubblePref()
     }
 
     override fun onInterrupt() {}
@@ -86,15 +93,10 @@ class MapperService : AccessibilityService() {
 
     private fun cleanup() {
         if (!::engine.isInitialized) return
+        prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
         stopLook()
         closeEditor()
-        bubble?.let {
-            try {
-                wm.removeView(it)
-            } catch (_: Exception) {
-            }
-        }
-        bubble = null
+        removeBubble()
         engine.releaseAll()
         instance = null
     }
@@ -125,6 +127,11 @@ class MapperService : AccessibilityService() {
         currentPkg = p
         profile = ProfileStore.load(p)
         bubble?.invalidate()
+        profile?.items?.firstOrNull { it.type == ItemType.LOOK && it.autoStart }?.let { item ->
+            handler.postDelayed({
+                if (currentPkg == p && !lookOn && mapperOn && editor == null) startLook(item)
+            }, 1500)
+        }
     }
 
     fun reloadProfile() {
@@ -162,7 +169,16 @@ class MapperService : AccessibilityService() {
                 ItemType.TAP -> if (item.key == code) {
                     handled = true
                     val id = "k$code"
-                    if (down) {
+                    if (item.toggle) {
+                        if (first) {
+                            if (engine.isActive(id)) {
+                                engine.up(id)
+                            } else {
+                                val (w, h) = screenSize()
+                                engine.down(id, item.x * w, item.y * h)
+                            }
+                        }
+                    } else if (down) {
                         if (!engine.isActive(id)) {
                             val (w, h) = screenSize()
                             engine.down(id, item.x * w, item.y * h)
@@ -213,6 +229,7 @@ class MapperService : AccessibilityService() {
         val v = LookView(this, object : LookView.Listener {
             override fun onDelta(dx: Float, dy: Float) = onLookDelta(dx, dy)
             override fun onButtons(old: Int, now: Int) = onMouseButtons(old, now)
+            override fun onScroll(v: Float) = onWheel(v)
         })
         val type = if (Settings.canDrawOverlays(this))
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -270,7 +287,7 @@ class MapperService : AccessibilityService() {
             engine.down("look", cx, cy)
         }
         lookX += dx * item.sens
-        lookY += dy * item.sens
+        lookY += dy * item.sens * (if (item.invertY) -1f else 1f)
         if (hypot(lookX - cx, lookY - cy) > reach) {
             // reached the edge of the look area: lift, next movement starts again from the centre
             engine.up("look")
@@ -292,6 +309,17 @@ class MapperService : AccessibilityService() {
         }
         handle(MotionEvent.BUTTON_PRIMARY, ItemType.MLEFT, "mL")
         handle(MotionEvent.BUTTON_SECONDARY, ItemType.MRIGHT, "mR")
+    }
+
+    private fun onWheel(v: Float) {
+        if (v == 0f) return
+        val type = if (v > 0f) ItemType.SCROLLUP else ItemType.SCROLLDOWN
+        val item = profile?.items?.firstOrNull { it.type == type } ?: return
+        val id = "s" + type.name
+        if (engine.isActive(id)) return
+        val (w, h) = screenSize()
+        engine.down(id, item.x * w, item.y * h)
+        handler.postDelayed({ engine.up(id) }, 80)
     }
 
     // ---------------------------------------------------------------- toggles, bubble, editor
@@ -358,6 +386,22 @@ class MapperService : AccessibilityService() {
         closeEditor()
         bubble?.invalidate()
         toast("Saved")
+    }
+
+    private fun applyBubblePref() {
+        val want = prefs.getBoolean("bubble", true)
+        if (want && bubble == null) showBubble()
+        if (!want && bubble != null) removeBubble()
+    }
+
+    private fun removeBubble() {
+        bubble?.let {
+            try {
+                wm.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+        bubble = null
     }
 
     private fun showBubble() {
