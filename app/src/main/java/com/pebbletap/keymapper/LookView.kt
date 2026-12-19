@@ -13,7 +13,6 @@ class LookView(ctx: Context, private val listener: Listener) : View(ctx) {
     interface Listener {
         fun onDelta(dx: Float, dy: Float)
         fun onButtons(old: Int, now: Int)
-        fun onScroll(v: Float)
     }
 
     private var lastButtons = 0
@@ -27,9 +26,8 @@ class LookView(ctx: Context, private val listener: Listener) : View(ctx) {
                 listener.onButtons(lastButtons, b)
                 lastButtons = b
             }
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> listener.onDelta(ev.x, ev.y)
-                MotionEvent.ACTION_SCROLL -> listener.onScroll(ev.getAxisValue(MotionEvent.AXIS_VSCROLL))
+            if (ev.actionMasked == MotionEvent.ACTION_MOVE || ev.actionMasked == MotionEvent.ACTION_HOVER_MOVE) {
+                listener.onDelta(ev.x, ev.y)
             }
             true
         }

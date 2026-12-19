@@ -1,6 +1,7 @@
 package com.pebbletap.keymapper
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -21,8 +22,20 @@ object ProfileStore {
         null
     }
 
+    /** Saves safely: writes a temp file first so a crash can never leave a half-written map. */
     fun save(p: Profile) {
-        if (p.items.isEmpty()) delete(p.pkg) else file(p.pkg).writeText(p.toJson().toString())
+        if (p.items.isEmpty()) {
+            delete(p.pkg)
+            return
+        }
+        val f = file(p.pkg)
+        val tmp = File(f.parentFile, "${p.pkg}.json.tmp")
+        val text = p.toJson().toString()
+        tmp.writeText(text)
+        if (!tmp.renameTo(f)) {
+            f.writeText(text)
+            tmp.delete()
+        }
     }
 
     fun delete(pkg: String) {
@@ -35,4 +48,38 @@ object ProfileStore {
             ?.map { it.name.removeSuffix(".json") }
             ?.sorted()
             ?: emptyList()
+
+    fun controlCount(pkg: String): Int = load(pkg)?.items?.size ?: 0
+
+    // ---------------------------------------------------------------- backup / restore
+
+    /** All games in one JSON text, for the Export button. */
+    fun exportAll(): String {
+        val arr = JSONArray()
+        for (pkg in list()) load(pkg)?.let { arr.put(it.toJson()) }
+        return JSONObject().apply {
+            put("app", "KeyMapper")
+            put("version", 1)
+            put("profiles", arr)
+        }.toString(2)
+    }
+
+    /** Reads a backup (or a single game map). Returns how many games were imported, -1 if unreadable. */
+    fun importAll(text: String): Int = try {
+        val o = JSONObject(text)
+        val arr = o.optJSONArray("profiles")
+        var n = 0
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                save(Profile.fromJson(arr.getJSONObject(i)))
+                n++
+            }
+        } else if (o.has("package")) {
+            save(Profile.fromJson(o))
+            n = 1
+        }
+        n
+    } catch (e: Exception) {
+        -1
+    }
 }

@@ -2,11 +2,12 @@ package com.pebbletap.keymapper
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
-import android.content.SharedPreferences
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
@@ -56,15 +57,11 @@ class MapperService : AccessibilityService() {
         }
     }
 
-    private val prefs: SharedPreferences by lazy { getSharedPreferences("km", MODE_PRIVATE) }
-    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == "bubble") applyBubblePref()
-    }
-
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         ProfileStore.init(this)
+        Prefs.init(this)
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         engine = TouchEngine(this)
         ignored.add(packageName)
@@ -75,8 +72,7 @@ class MapperService : AccessibilityService() {
             for (m in imm.enabledInputMethodList) ignored.add(m.packageName)
         } catch (_: Exception) {
         }
-        prefs.registerOnSharedPreferenceChangeListener(prefListener)
-        applyBubblePref()
+        if (Prefs.bubbleVisible) showBubble()
     }
 
     override fun onInterrupt() {}
@@ -93,7 +89,6 @@ class MapperService : AccessibilityService() {
 
     private fun cleanup() {
         if (!::engine.isInitialized) return
-        prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
         stopLook()
         closeEditor()
         removeBubble()
@@ -127,11 +122,8 @@ class MapperService : AccessibilityService() {
         currentPkg = p
         profile = ProfileStore.load(p)
         bubble?.invalidate()
-        profile?.items?.firstOrNull { it.type == ItemType.LOOK && it.autoStart }?.let { item ->
-            handler.postDelayed({
-                if (currentPkg == p && !lookOn && mapperOn && editor == null) startLook(item)
-            }, 1500)
-        }
+        val n = profile?.items?.size ?: 0
+        if (n > 0 && mapperOn) toast("KeyMapper ready ($n controls)")
     }
 
     fun reloadProfile() {
@@ -168,12 +160,11 @@ class MapperService : AccessibilityService() {
             when (item.type) {
                 ItemType.TAP -> if (item.key == code) {
                     handled = true
-                    val id = "k$code"
-                    if (item.toggle) {
+                    val id = "t" + System.identityHashCode(item)
+                    if (item.mode == TapMode.TOGGLE) {
+                        // press once = finger down, press again = finger up (key repeat is ignored)
                         if (first) {
-                            if (engine.isActive(id)) {
-                                engine.up(id)
-                            } else {
+                            if (engine.isActive(id)) engine.up(id) else {
                                 val (w, h) = screenSize()
                                 engine.down(id, item.x * w, item.y * h)
                             }
@@ -229,7 +220,6 @@ class MapperService : AccessibilityService() {
         val v = LookView(this, object : LookView.Listener {
             override fun onDelta(dx: Float, dy: Float) = onLookDelta(dx, dy)
             override fun onButtons(old: Int, now: Int) = onMouseButtons(old, now)
-            override fun onScroll(v: Float) = onWheel(v)
         })
         val type = if (Settings.canDrawOverlays(this))
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -250,6 +240,7 @@ class MapperService : AccessibilityService() {
         lookView = v
         lookOn = true
         bubble?.invalidate()
+        buzz()
         toast("Mouse look ON")
     }
 
@@ -271,7 +262,10 @@ class MapperService : AccessibilityService() {
             engine.up("mR")
         }
         bubble?.invalidate()
-        if (wasOn) toast("Mouse look OFF")
+        if (wasOn) {
+            buzz()
+            toast("Mouse look OFF")
+        }
     }
 
     private fun onLookDelta(dx: Float, dy: Float) {
@@ -287,7 +281,7 @@ class MapperService : AccessibilityService() {
             engine.down("look", cx, cy)
         }
         lookX += dx * item.sens
-        lookY += dy * item.sens * (if (item.invertY) -1f else 1f)
+        lookY += dy * item.sens
         if (hypot(lookX - cx, lookY - cy) > reach) {
             // reached the edge of the look area: lift, next movement starts again from the centre
             engine.up("look")
@@ -311,17 +305,6 @@ class MapperService : AccessibilityService() {
         handle(MotionEvent.BUTTON_SECONDARY, ItemType.MRIGHT, "mR")
     }
 
-    private fun onWheel(v: Float) {
-        if (v == 0f) return
-        val type = if (v > 0f) ItemType.SCROLLUP else ItemType.SCROLLDOWN
-        val item = profile?.items?.firstOrNull { it.type == type } ?: return
-        val id = "s" + type.name
-        if (engine.isActive(id)) return
-        val (w, h) = screenSize()
-        engine.down(id, item.x * w, item.y * h)
-        handler.postDelayed({ engine.up(id) }, 80)
-    }
-
     // ---------------------------------------------------------------- toggles, bubble, editor
 
     fun toggleMapper() {
@@ -332,6 +315,7 @@ class MapperService : AccessibilityService() {
             pressed.clear()
         }
         bubble?.invalidate()
+        buzz()
         toast(if (mapperOn) "KeyMapper ON" else "KeyMapper OFF")
     }
 
@@ -388,10 +372,10 @@ class MapperService : AccessibilityService() {
         toast("Saved")
     }
 
-    private fun applyBubblePref() {
-        val want = prefs.getBoolean("bubble", true)
-        if (want && bubble == null) showBubble()
-        if (!want && bubble != null) removeBubble()
+    /** Called from the app's settings screen after a setting changed. */
+    fun applyPrefs() {
+        removeBubble()
+        if (Prefs.bubbleVisible) showBubble()
     }
 
     private fun removeBubble() {
@@ -404,8 +388,19 @@ class MapperService : AccessibilityService() {
         bubble = null
     }
 
+    @Suppress("DEPRECATION")
+    private fun buzz() {
+        if (!Prefs.haptics) return
+        try {
+            val v = getSystemService(VIBRATOR_SERVICE) as Vibrator
+            v.vibrate(VibrationEffect.createOneShot(25, VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (_: Exception) {
+        }
+    }
+
     private fun showBubble() {
-        val size = (44 * resources.displayMetrics.density).toInt()
+        val d = resources.displayMetrics.density
+        val size = (Prefs.bubbleSizeDp * d).toInt()
         val lp = WindowManager.LayoutParams(
             size, size,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -414,8 +409,9 @@ class MapperService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         )
         lp.gravity = Gravity.TOP or Gravity.START
-        lp.x = 0
-        lp.y = (80 * resources.displayMetrics.density).toInt()
+        val (sw, sh) = screenSize()
+        lp.x = Prefs.bubbleX.coerceIn(0, maxOf(0, sw - size))
+        lp.y = (if (Prefs.bubbleY >= 0) Prefs.bubbleY else (80 * d).toInt()).coerceIn(0, maxOf(0, sh - size))
         val b = BubbleView(this, lp)
         try {
             wm.addView(b, lp)

@@ -1,6 +1,5 @@
 package com.pebbletap.keymapper
 
-import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -9,7 +8,15 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 
-/** Small draggable floating button. Tap = open/close editor, long-press = mapper on/off. */
+/**
+ * Small draggable floating "K" button.
+ *  tap        = open / close the editor
+ *  long-press = mapper on / off
+ *  drag       = move it (it snaps to the nearest screen edge and remembers its place)
+ *
+ * Colour tells the state:  grey = mapper off,  orange = mouse look on,
+ * green = this game has a key map,  blue-grey = no key map for this game yet.
+ */
 class BubbleView(
     private val svc: MapperService,
     private val lp: WindowManager.LayoutParams
@@ -31,19 +38,22 @@ class BubbleView(
 
     override fun onDraw(c: Canvas) {
         val color = when {
-            !svc.mapperOn -> 0xAA888888.toInt()
-            svc.lookOn -> 0xAAFF9800.toInt()
-            svc.profile != null -> 0xAA2E7D32.toInt()
-            else -> 0xAA37474F.toInt()
+            !svc.mapperOn -> 0xFF888888.toInt()
+            svc.lookOn -> 0xFFFF9800.toInt()
+            svc.profile != null -> 0xFF2E7D32.toInt()
+            else -> 0xFF37474F.toInt()
         }
+        val alpha = Prefs.bubbleAlpha * 255 / 100
+        val r = width / 2f
         paint.style = Paint.Style.FILL
         paint.color = color
-        val r = width / 2f
+        paint.alpha = alpha
         c.drawCircle(r, r, r - 2 * d, paint)
         paint.color = Color.WHITE
+        paint.alpha = maxOf(alpha, 180)
         paint.textAlign = Paint.Align.CENTER
-        paint.textSize = 18 * d
-        c.drawText("K", r, r + 6 * d, paint)
+        paint.textSize = width * 0.41f
+        c.drawText("K", r, r + width * 0.14f, paint)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -75,10 +85,24 @@ class BubbleView(
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPress)
-                if (!moved && !longPressed) svc.toggleEditor()
+                if (moved) snapToEdge()
+                else if (!longPressed) svc.toggleEditor()
             }
             MotionEvent.ACTION_CANCEL -> removeCallbacks(longPress)
         }
         return true
+    }
+
+    private fun snapToEdge() {
+        val (w, h) = svc.screenSize()
+        val size = lp.width
+        lp.x = if (lp.x + size / 2 < w / 2) 0 else w - size
+        lp.y = lp.y.coerceIn(0, maxOf(0, h - size))
+        try {
+            svc.wm.updateViewLayout(this, lp)
+        } catch (_: Exception) {
+        }
+        Prefs.bubbleX = lp.x
+        Prefs.bubbleY = lp.y
     }
 }

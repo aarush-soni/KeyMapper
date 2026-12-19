@@ -3,26 +3,41 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Signing key (read from environment so the key never lives in the code).
+// If KEYSTORE_FILE is not set, Android's default debug key is used.
+val keystorePath: String? = System.getenv("KEYSTORE_FILE")
+
 android {
     namespace = "com.pebbletap.keymapper"
     compileSdk = 34
 
-    // Fixed debug key so every build is signed the same and installs over the old one.
+    defaultConfig {
+        applicationId = "com.pebbletap.keymapper"   // must never change, or it becomes a different app
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 2          // must go up with every update
+        versionName = "1.0"
+    }
+
     signingConfigs {
-        getByName("debug") {
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        if (keystorePath != null && file(keystorePath).exists()) {
+            create("keymapper") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
         }
     }
 
-    defaultConfig {
-        applicationId = "com.pebbletap.keymapper"
-        minSdk = 26
-        targetSdk = 34
-        versionCode = 2
-        versionName = "0.2"
+    buildTypes {
+        getByName("debug") {
+            signingConfigs.findByName("keymapper")?.let { signingConfig = it }
+        }
+        getByName("release") {
+            isMinifyEnabled = false
+            signingConfigs.findByName("keymapper")?.let { signingConfig = it }
+        }
     }
 
     compileOptions {
