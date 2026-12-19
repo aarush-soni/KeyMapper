@@ -56,7 +56,6 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
 
     private val toolsBtn: Btn = Btn("Hide tools", 0xCC444444.toInt()) {
         collapsed = !collapsed
-        toolsBtn.text = if (collapsed) "Show tools" else "Hide tools"
     }
     private val saveBtn = Btn("Save", 0xCC2E7D32.toInt()) { svc.saveProfile(profile) }
     private val cancelBtn = Btn("Cancel", 0xCC555555.toInt()) { svc.closeEditor() }
@@ -241,6 +240,7 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
 
     private fun layoutButtons(viewW: Float) {
         val bw = 84 * d
+        toolsBtn.text = if (collapsed) "Show tools" else "Hide tools"
         val bh = 34 * d
         val g = 5 * d
         var x = g
