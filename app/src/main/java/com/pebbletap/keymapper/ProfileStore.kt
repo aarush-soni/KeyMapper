@@ -38,6 +38,8 @@ object ProfileStore {
         }
     }
 
+    fun has(pkg: String): Boolean = dir?.let { file(pkg).exists() } ?: false
+
     fun delete(pkg: String) {
         file(pkg).delete()
     }

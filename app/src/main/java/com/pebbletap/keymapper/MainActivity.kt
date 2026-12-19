@@ -188,7 +188,7 @@ class MainActivity : Activity() {
                     "1. Turn KeyMapper on in Accessibility settings.\n" +
                         "2. Open a game and tap the floating K button (or press F11).\n" +
                         "3. Add controls and drag them onto the game's on-screen buttons.\n" +
-                        "4. Tap a control, then press the key you want. Press Save.\n" +
+                        "4. Tap a control, then press the key you want. Drag its white corner dot to resize it. Press Save.\n" +
                         "5. Play! The map loads by itself every time.",
                     14f
                 )
@@ -201,6 +201,11 @@ class MainActivity : Activity() {
                         "`     mouse look on / off (changeable per game)\n" +
                         "Long-press K   mapper on / off\n" +
                         "Mouse buttons tap only while mouse look is on.\n\n" +
+                        "Button modes (tap Mode in the editor):\n" +
+                        "Click = one tap per key press (jump, sprint, reload)\n" +
+                        "Hold = finger stays down while the key is held (fire)\n" +
+                        "Toggle = press once to hold, again to release\n" +
+                        "Shape switches a button between circle and square; stretch a square into a rectangle with the corner dot.\n\n" +
                         "K button colour: grey = off, green = map loaded, orange = mouse look, blue-grey = no map yet.",
                     13f, mutedColor
                 )

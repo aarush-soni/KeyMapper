@@ -15,8 +15,8 @@ android {
         applicationId = "com.pebbletap.keymapper"   // must never change, or it becomes a different app
         minSdk = 26
         targetSdk = 34
-        versionCode = 2          // must go up with every update
-        versionName = "1.0"
+        versionCode = 3          // must go up with every update
+        versionName = "1.1"
     }
 
     signingConfigs {

@@ -5,8 +5,15 @@ import org.json.JSONObject
 
 enum class ItemType { TAP, JOY, LOOK, MLEFT, MRIGHT }
 
-/** HOLD = finger is down while the key is held.  TOGGLE = press once to hold, press again to release. */
-enum class TapMode { HOLD, TOGGLE }
+/**
+ * CLICK  = one quick tap every time the key is pressed (best for jump, crouch, sprint, reload...).
+ * HOLD   = finger stays down while the key is held (fire, aim...).
+ * TOGGLE = press once to hold, press again to release.
+ */
+enum class TapMode { CLICK, HOLD, TOGGLE }
+
+/** Look of a button. A RECT starts square and can be stretched into a rectangle. */
+enum class Shape { CIRCLE, RECT }
 
 /**
  * One mapped control. Positions are stored as fractions of the screen (0..1),
@@ -23,6 +30,18 @@ class Item(var type: ItemType, var x: Float, var y: Float) {
     var r = 0.12f
     var sens = 1.5f
     var mode = TapMode.HOLD
+    var shape = Shape.CIRCLE
+    /** Half height of a RECT button (fraction of the short screen side). 0 = same as r, i.e. square. */
+    var h = 0f
+
+    /** Buttons are Tap, L-Click and R-Click. Joystick and Look are always round. */
+    fun isButton() = type == ItemType.TAP || type == ItemType.MLEFT || type == ItemType.MRIGHT
+
+    fun isRect() = isButton() && shape == Shape.RECT
+
+    fun halfW(): Float = r
+
+    fun halfH(): Float = if (isRect() && h > 0f) h else r
 
     /** Every keyboard key this control listens to. */
     fun usedKeys(): List<Int> = when (type) {
@@ -40,6 +59,8 @@ class Item(var type: ItemType, var x: Float, var y: Float) {
         put("r", r.toDouble())
         put("sens", sens.toDouble())
         put("mode", mode.name)
+        put("shape", shape.name)
+        put("h", h.toDouble())
     }
 
     fun copy(): Item = fromJson(toJson())
@@ -63,6 +84,14 @@ class Item(var type: ItemType, var x: Float, var y: Float) {
             } catch (e: Exception) {
                 TapMode.HOLD
             }
+            item.shape = try {
+                Shape.valueOf(o.optString("shape", "CIRCLE"))
+            } catch (e: Exception) {
+                Shape.CIRCLE
+            }
+            item.h = o.optDouble("h", 0.0).toFloat()
+            // Older saves had no button size (buttons were a fixed ~30dp circle): keep that look.
+            if (!o.has("shape") && item.isButton()) item.r = 0.07f
             return item
         }
     }

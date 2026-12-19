@@ -17,7 +17,8 @@ import kotlin.math.min
  *  1. Add a control (+ Tap, + Joystick, ...).
  *  2. Drag it onto the game's on-screen button.
  *  3. Tap it, then press the key you want for it.
- *  4. Press Save.
+ *  4. Drag the white corner dot of a selected control to resize it.
+ *  5. Press Save.
  */
 class EditorView(private val svc: MapperService, private val profile: Profile) : View(svc) {
 
@@ -37,6 +38,7 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
     private var selected: Item? = null
     private var dragging: Item? = null
     private var dragSnapped = false
+    private var resizing = false
     private var downX = 0f
     private var downY = 0f
     private var joyStep = 0
@@ -44,6 +46,12 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
     private var barBottom = 0f
     private var collapsed = false
     private var note: String? = null
+
+    private val appName: String = try {
+        svc.packageManager.getApplicationLabel(svc.packageManager.getApplicationInfo(profile.pkg, 0)).toString()
+    } catch (e: Exception) {
+        profile.pkg
+    }
 
     private val undoStack = ArrayList<String>()
 
@@ -67,11 +75,12 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
         Btn("+ Look", cAdd) { add(ItemType.LOOK) },
         Btn("+ L-Click", cAdd) { add(ItemType.MLEFT) },
         Btn("+ R-Click", cAdd) { add(ItemType.MRIGHT) },
-        Btn("Size +", cEdit) { size(0.01f) },
-        Btn("Size -", cEdit) { size(-0.01f) },
+        Btn("Size +", cEdit) { size(0.005f) },
+        Btn("Size -", cEdit) { size(-0.005f) },
         Btn("Sens +", cEdit) { sens(0.1f) },
         Btn("Sens -", cEdit) { sens(-0.1f) },
-        Btn("Hold/Toggle", cEdit) { switchMode() },
+        Btn("Shape", cEdit) { switchShape() },
+        Btn("Mode", cEdit) { switchMode() },
         Btn("Copy", cEdit) { duplicate() },
         Btn("Undo", cEdit) { undo() },
         Btn("Delete", 0xCC7A2A2A.toInt()) { delete() },
@@ -84,10 +93,26 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
 
     private fun visibleButtons() = if (collapsed) collapsedButtons else allButtons
 
-    private fun radiusPx(item: Item, m: Float): Float = when (item.type) {
-        ItemType.JOY, ItemType.LOOK -> item.r * m
-        ItemType.TAP -> 30 * d
-        else -> 34 * d
+    private fun halfW(item: Item, m: Float) = item.halfW() * m
+
+    private fun halfH(item: Item, m: Float) = item.halfH() * m
+
+    /** Where the resize dot of [item] sits (screen-relative to this view). */
+    private fun handleX(item: Item, w: Int, m: Float): Float {
+        val cx = item.x * w - loc[0]
+        return if (item.isRect()) cx + halfW(item, m) else cx + halfW(item, m) * 0.7071f
+    }
+
+    private fun handleY(item: Item, h: Int, m: Float): Float {
+        val cy = item.y * h - loc[1]
+        return if (item.isRect()) cy + halfH(item, m) else cy + halfW(item, m) * 0.7071f
+    }
+
+    private fun contains(item: Item, w: Int, h: Int, m: Float, px: Float, py: Float): Boolean {
+        val dx = px - (item.x * w - loc[0])
+        val dy = py - (item.y * h - loc[1])
+        return if (item.isRect()) Math.abs(dx) <= halfW(item, m) && Math.abs(dy) <= halfH(item, m)
+        else hypot(dx, dy) <= halfW(item, m)
     }
 
     // ---------------------------------------------------------------- undo
@@ -124,7 +149,10 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
         }
         snap()
         val item = when (type) {
-            ItemType.TAP -> Item(type, 0.5f, 0.5f)
+            ItemType.TAP -> Item(type, 0.5f, 0.5f).also {
+                it.r = 0.07f
+                it.mode = TapMode.CLICK
+            }
             ItemType.JOY -> Item(type, 0.18f, 0.68f).also {
                 it.r = 0.14f
                 it.keys = intArrayOf(
@@ -136,8 +164,8 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
                 it.r = 0.22f
                 it.key = KeyEvent.KEYCODE_GRAVE
             }
-            ItemType.MLEFT -> Item(type, 0.85f, 0.65f)
-            ItemType.MRIGHT -> Item(type, 0.92f, 0.42f)
+            ItemType.MLEFT -> Item(type, 0.85f, 0.65f).also { it.r = 0.07f }
+            ItemType.MRIGHT -> Item(type, 0.92f, 0.42f).also { it.r = 0.07f }
         }
         profile.items.add(item)
         selected = item
@@ -146,12 +174,13 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
 
     private fun size(delta: Float) {
         val it = selected
-        if (it == null || (it.type != ItemType.JOY && it.type != ItemType.LOOK)) {
-            note = "Select a Joystick or Look area first"
+        if (it == null) {
+            note = "Select a control first (you can also drag its white corner dot)"
             return
         }
         snap()
-        it.r = (it.r + delta).coerceIn(0.05f, 0.5f)
+        it.r = (it.r + delta).coerceIn(0.02f, 0.5f)
+        if (it.isRect() && it.h > 0f) it.h = (it.h + delta).coerceIn(0.02f, 0.5f)
     }
 
     private fun sens(delta: Float) {
@@ -166,14 +195,39 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
 
     private fun switchMode() {
         val it = selected
-        if (it == null || it.type != ItemType.TAP) {
-            note = "Select a Tap button first"
+        if (it == null || !it.isButton()) {
+            note = "Select a Tap or Click button first"
             return
         }
         snap()
-        it.mode = if (it.mode == TapMode.HOLD) TapMode.TOGGLE else TapMode.HOLD
-        note = if (it.mode == TapMode.TOGGLE) "Toggle: press once to hold, press again to release"
-        else "Hold: finger stays down while you hold the key"
+        it.mode = when (it.mode) {
+            TapMode.CLICK -> TapMode.HOLD
+            TapMode.HOLD -> TapMode.TOGGLE
+            TapMode.TOGGLE -> TapMode.CLICK
+        }
+        note = when (it.mode) {
+            TapMode.CLICK -> "Click: one quick tap per key press (jump, sprint, reload...)"
+            TapMode.HOLD -> "Hold: finger stays down while you hold the key (fire, aim...)"
+            TapMode.TOGGLE -> "Toggle: press once to hold, press again to release"
+        }
+    }
+
+    private fun switchShape() {
+        val it = selected
+        if (it == null || !it.isButton()) {
+            note = "Select a Tap or Click button first"
+            return
+        }
+        snap()
+        if (it.shape == Shape.CIRCLE) {
+            it.shape = Shape.RECT
+            it.h = it.r
+            note = "Square - drag the white corner dot to stretch it into a rectangle"
+        } else {
+            it.shape = Shape.CIRCLE
+            it.h = 0f
+            note = "Circle"
+        }
     }
 
     private fun duplicate() {
@@ -274,7 +328,8 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
         for (item in profile.items) {
             val cx = item.x * w - loc[0]
             val cy = item.y * h - loc[1]
-            val rad = radiusPx(item, m)
+            val hw = halfW(item, m)
+            val hh = halfH(item, m)
             val isSel = item === selected
             val clash = item.usedKeys().any { it in conflicts }
             line.color = if (isSel) Color.YELLOW else if (clash) 0xFFFF7043.toInt() else Color.WHITE
@@ -284,9 +339,9 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
             when (item.type) {
                 ItemType.JOY -> {
                     fill.color = 0x553F8CFF
-                    c.drawCircle(cx, cy, rad, fill)
-                    c.drawCircle(cx, cy, rad, line)
-                    val o = rad * 0.62f
+                    c.drawCircle(cx, cy, hw, fill)
+                    c.drawCircle(cx, cy, hw, line)
+                    val o = hw * 0.62f
                     c.drawText(Keys.name(item.keys[0]), cx, cy - o, label)
                     c.drawText(Keys.name(item.keys[1]), cx, cy + o + 10 * d, label)
                     c.drawText(Keys.name(item.keys[2]), cx - o, cy + 5 * d, label)
@@ -295,27 +350,48 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
                 }
                 ItemType.LOOK -> {
                     fill.color = 0x2250E060
-                    c.drawCircle(cx, cy, rad, fill)
+                    c.drawCircle(cx, cy, hw, fill)
                     line.pathEffect = DashPathEffect(floatArrayOf(14 * d, 8 * d), 0f)
-                    c.drawCircle(cx, cy, rad, line)
+                    c.drawCircle(cx, cy, hw, line)
                     c.drawText("MOUSE LOOK", cx, cy - 4 * d, label)
                     c.drawText("toggle: ${Keys.name(item.key)}   sens ${item.sens}", cx, cy + 14 * d, small)
                 }
-                ItemType.TAP -> {
-                    fill.color = 0xAAE53935.toInt()
-                    c.drawCircle(cx, cy, rad, fill)
-                    c.drawCircle(cx, cy, rad, line)
-                    val toggle = item.mode == TapMode.TOGGLE
-                    c.drawText(Keys.name(item.key), cx, cy + (if (toggle) 0 else 5) * d, label)
-                    if (toggle) c.drawText("toggle", cx, cy + 14 * d, small)
-                }
-                ItemType.MLEFT, ItemType.MRIGHT -> {
-                    fill.color = 0xAAFFA000.toInt()
-                    c.drawCircle(cx, cy, rad, fill)
-                    c.drawCircle(cx, cy, rad, line)
-                    c.drawText(if (item.type == ItemType.MLEFT) "L-CLICK" else "R-CLICK", cx, cy + 5 * d, small)
+                ItemType.TAP, ItemType.MLEFT, ItemType.MRIGHT -> {
+                    fill.color = if (item.type == ItemType.TAP) 0xAAE53935.toInt() else 0xAAFFA000.toInt()
+                    if (item.isRect()) {
+                        c.drawRoundRect(cx - hw, cy - hh, cx + hw, cy + hh, 8 * d, 8 * d, fill)
+                        c.drawRoundRect(cx - hw, cy - hh, cx + hw, cy + hh, 8 * d, 8 * d, line)
+                    } else {
+                        c.drawCircle(cx, cy, hw, fill)
+                        c.drawCircle(cx, cy, hw, line)
+                    }
+                    val title = when (item.type) {
+                        ItemType.TAP -> Keys.name(item.key)
+                        ItemType.MLEFT -> "L-CLICK"
+                        else -> "R-CLICK"
+                    }
+                    val sub = when (item.mode) {
+                        TapMode.CLICK -> ""
+                        TapMode.HOLD -> "hold"
+                        TapMode.TOGGLE -> "toggle"
+                    }
+                    val tp = if (item.type == ItemType.TAP) label else small
+                    c.drawText(title, cx, cy + (if (sub.isEmpty()) 5 else 0) * d, tp)
+                    if (sub.isNotEmpty()) c.drawText(sub, cx, cy + 14 * d, small)
                 }
             }
+        }
+
+        // resize dot on the selected control
+        selected?.let {
+            val hx = handleX(it, w, m)
+            val hy = handleY(it, h, m)
+            fill.color = Color.WHITE
+            c.drawCircle(hx, hy, 8 * d, fill)
+            line.color = 0xFF222222.toInt()
+            line.strokeWidth = 2 * d
+            line.pathEffect = null
+            c.drawCircle(hx, hy, 8 * d, line)
         }
 
         layoutButtons(width.toFloat())
@@ -327,7 +403,7 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
 
         val hint = when (selected?.type) {
             ItemType.JOY -> "Press key for " + listOf("UP", "DOWN", "LEFT", "RIGHT")[joyStep % 4]
-            ItemType.TAP -> "Press the key for this button"
+            ItemType.TAP -> "Press the key for this button - drag the white dot to resize"
             ItemType.LOOK -> "Press the key that turns mouse look on/off"
             ItemType.MLEFT, ItemType.MRIGHT -> "Drag onto your fire / aim button (works while mouse look is on)"
             null -> if (profile.items.isEmpty()) "Start with + Tap or + Joystick, then drag it onto the game's button"
@@ -344,7 +420,7 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
         note?.let {
             pill(c, it, width / 2f, y, small, 0xCC37474F.toInt())
         }
-        c.drawText(profile.pkg, width / 2f, height - 10 * d, small)
+        c.drawText("Editing: $appName  (${profile.pkg})", width / 2f, height - 10 * d, small)
     }
 
     // ---------------------------------------------------------------- touch
@@ -363,11 +439,19 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
                         return true
                     }
                 }
-                val hit = profile.items
-                    .filter {
-                        hypot(it.x * w - loc[0] - e.x, it.y * h - loc[1] - e.y) <= radiusPx(it, m)
+                // grab the resize dot of the selected control first
+                selected?.let {
+                    if (hypot(e.x - handleX(it, w, m), e.y - handleY(it, h, m)) <= 24 * d) {
+                        resizing = true
+                        dragSnapped = false
+                        dragging = null
+                        invalidate()
+                        return true
                     }
-                    .minByOrNull { radiusPx(it, m) }
+                }
+                val hit = profile.items
+                    .filter { contains(it, w, h, m, e.x, e.y) }
+                    .minByOrNull { halfW(it, m) * halfH(it, m) }
                 selected = hit
                 dragging = hit
                 dragSnapped = false
@@ -377,6 +461,23 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
+                val sel = selected
+                if (resizing && sel != null) {
+                    if (!dragSnapped) {
+                        snap()
+                        dragSnapped = true
+                    }
+                    val dx = Math.abs(e.x - (sel.x * w - loc[0]))
+                    val dy = Math.abs(e.y - (sel.y * h - loc[1]))
+                    if (sel.isRect()) {
+                        sel.r = (dx / m).coerceIn(0.02f, 0.5f)
+                        sel.h = (dy / m).coerceIn(0.02f, 0.5f)
+                    } else {
+                        sel.r = (hypot(dx, dy) / m).coerceIn(0.02f, 0.5f)
+                    }
+                    invalidate()
+                    return true
+                }
                 dragging?.let {
                     if (!dragSnapped) {
                         // wait for a real drag so a simple tap doesn't fill the undo list
@@ -389,7 +490,10 @@ class EditorView(private val svc: MapperService, private val profile: Profile) :
                     invalidate()
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = null
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragging = null
+                resizing = false
+            }
         }
         return true
     }

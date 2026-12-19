@@ -42,6 +42,7 @@ class MapperService : AccessibilityService() {
         private set
 
     private val ignored = HashSet<String>()
+    private val homePkgs = HashSet<String>()
     private val pressed = HashSet<Int>()
     private var bubble: BubbleView? = null
     private var editor: EditorView? = null
@@ -70,6 +71,11 @@ class MapperService : AccessibilityService() {
         try {
             val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
             for (m in imm.enabledInputMethodList) ignored.add(m.packageName)
+        } catch (_: Exception) {
+        }
+        try {
+            val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            for (r in packageManager.queryIntentActivities(home, 0)) homePkgs.add(r.activityInfo.packageName)
         } catch (_: Exception) {
         }
         if (Prefs.bubbleVisible) showBubble()
@@ -111,7 +117,19 @@ class MapperService : AccessibilityService() {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val p = event.packageName?.toString() ?: return
         if (p in ignored || p == currentPkg) return
-        switchTo(p)
+        // Switch for apps that have a key map, or for what looks like a genuine app change.
+        // Pop-ups, overlays and notification panels from other apps must NOT drop the game's map.
+        if (ProfileStore.has(p) || isRealAppWindow(p, event.className?.toString())) switchTo(p)
+    }
+
+    private fun isRealAppWindow(p: String, cls: String?): Boolean {
+        if (cls == null) return false
+        if (cls.startsWith("android.") || cls.startsWith("androidx.")) return false // dialogs, popups, layouts
+        if (p in homePkgs) return true
+        if (packageManager.getLaunchIntentForPackage(p) == null) return false // not a normal app
+        // While a mapped game is on screen, only a real Activity may take over from it.
+        if (profile != null && !cls.contains("Activity")) return false
+        return true
     }
 
     private fun switchTo(p: String) {
@@ -161,21 +179,28 @@ class MapperService : AccessibilityService() {
                 ItemType.TAP -> if (item.key == code) {
                     handled = true
                     val id = "t" + System.identityHashCode(item)
-                    if (item.mode == TapMode.TOGGLE) {
-                        // press once = finger down, press again = finger up (key repeat is ignored)
-                        if (first) {
+                    when (item.mode) {
+                        // one clean tap per key press; holding the key or key-repeat does nothing more
+                        TapMode.CLICK -> if (first) {
+                            val (w, h) = screenSize()
+                            engine.tap(item.x * w, item.y * h)
+                        }
+                        // press once = finger down, press again = finger up
+                        TapMode.TOGGLE -> if (first) {
                             if (engine.isActive(id)) engine.up(id) else {
                                 val (w, h) = screenSize()
-                                engine.down(id, item.x * w, item.y * h)
+                                engine.down(id, item.x * w, item.y * h, false)
                             }
                         }
-                    } else if (down) {
-                        if (!engine.isActive(id)) {
-                            val (w, h) = screenSize()
-                            engine.down(id, item.x * w, item.y * h)
+                        // finger stays down while the key is held
+                        TapMode.HOLD -> if (first) {
+                            if (!engine.isActive(id)) {
+                                val (w, h) = screenSize()
+                                engine.down(id, item.x * w, item.y * h, false)
+                            }
+                        } else if (!down) {
+                            engine.up(id)
                         }
-                    } else {
-                        engine.up(id)
                     }
                 }
                 ItemType.JOY -> if (code in item.keys) {
@@ -299,7 +324,10 @@ class MapperService : AccessibilityService() {
         fun handle(mask: Int, type: ItemType, id: String) {
             if ((changed and mask) == 0) return
             val item = profile?.items?.firstOrNull { it.type == type } ?: return
-            if ((now and mask) != 0) engine.down(id, item.x * w, item.y * h) else engine.up(id)
+            val pressedNow = (now and mask) != 0
+            if (item.mode == TapMode.CLICK) {
+                if (pressedNow) engine.tap(item.x * w, item.y * h)
+            } else if (pressedNow) engine.down(id, item.x * w, item.y * h, false) else engine.up(id)
         }
         handle(MotionEvent.BUTTON_PRIMARY, ItemType.MLEFT, "mL")
         handle(MotionEvent.BUTTON_SECONDARY, ItemType.MRIGHT, "mR")
@@ -332,6 +360,11 @@ class MapperService : AccessibilityService() {
         stopLook()
         engine.releaseAll()
         pressed.clear()
+        toast("Editing: " + try {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+        } catch (e: Exception) {
+            pkg
+        })
         val v = EditorView(this, profile?.copy() ?: Profile(pkg))
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
